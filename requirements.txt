@@ -1,0 +1,7 @@
+numpy
+scipy
+pandas
+matplotlib
+jupyter
+# Optional, for the cross-check in notebook section 11:
+# QuantLib
