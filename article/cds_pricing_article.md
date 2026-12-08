@@ -182,6 +182,53 @@ Suppose we bought 10mm of 5-year protection at **150bp** when the name looked ri
 
 The check $N\,(s_{par} - s_c)\,\text{RPV01} = 10\text{mm} \times (-50\text{bp}) \times 4.486 = -224{,}301$ matches exactly. The buyer is paying 50bp a year above the market for protection that will last, in risk-adjusted present value terms, about 4.5 years. To **unwind**, the buyer pays the seller 224k. The alternative is to sell 5-year protection at 100bp, which leaves a locked-in 50bp a year paid on a risky annuity. The two are economically identical.
 
+### Where the RPV01 of 4.486 comes from
+
+The trade has 20 quarterly periods ($\Delta_i = 0.25$). Each contributes a coupon term $\Delta_i P(t_i) Q(t_i)$ and an accrued-on-default term $\frac{\Delta_i}{2} P(t_i)\,[Q(t_{i-1}) - Q(t_i)]$. A selection of rows:
+
+| $t_i$ | Hazard | $P(t_i)$ | $Q(t_i)$ | Default prob. in period | Coupon term | AoD term |
+|---|---|---|---|---|---|---|
+| 0.25 | 0.748% | 0.993769 | 0.998133 | 0.001867 | 0.247978 | 0.000232 |
+| 1.00 | 0.748% | 0.974335 | 0.992552 | 0.001857 | 0.241770 | 0.000226 |
+| 1.25 | 1.255% | 0.967297 | 0.989443 | 0.003110 | 0.239271 | 0.000376 |
+| 2.25 | 1.777% | 0.938943 | 0.975828 | 0.004344 | 0.229062 | 0.000510 |
+| 3.25 | 2.366% | 0.908918 | 0.957234 | 0.005678 | 0.217512 | 0.000645 |
+| 5.00 | 2.366% | 0.856415 | 0.918414 | 0.005448 | 0.196636 | 0.000583 |
+| **All 20** | | | | **0.081586** | **4.476716** | **0.009309** |
+
+*The full table is in notebook Step 8.*
+
+To see how one row is built, take the first period. The 0.5Y zero rate of 2.5% and log-linear interpolation give $P(0.25) = e^{-0.00625} = 0.993769$. The 1Y bucket hazard gives $Q(0.25) = e^{-0.007476 \times 0.25} = 0.998133$. The coupon term is then $0.25 \times 0.993769 \times 0.998133 = 0.247978$. Later rows chain the survival probabilities across buckets. For example, $Q(1.25) = Q(1) \times e^{-0.012552 \times 0.25} = 0.989443$.
+
+Summing gives $\text{RPV01} = 4.476716 + 0.009309 = 4.486$. Three checks:
+
+- **Against the risk-free annuity.** $\sum \Delta_i P(t_i) = 4.634$, so default risk reduces the annuity by about 3.2%.
+- **Accrued on default.** It adds only 0.2%.
+- **Default probabilities.** The per-period probabilities step up as each new hazard bucket starts, and they sum to $1 - Q(5) = 8.16\%$, matching Table 1.
+
+### Breaking down the two legs
+
+**Premium leg (672,904).** This is the RPV01 scaled by notional and contract spread, $N \cdot s_c \cdot \text{RPV01} = 10\text{mm} \times 0.015 \times 4.486025$. Each row of the table above contributes its RPV01 term times 150,000. The 20 coupon terms give 671,507 and accrued on default adds 1,396. Even the first quarter's coupon is worth 37,197 rather than its face amount of 37,500, because it is both discounted and paid only if the name survives.
+
+**Protection leg (448,602).** The integral $N(1-R)\int_0^5 P\lambda Q\,dt$ is split wherever either curve has a knot: 0.5, 1, 2, 3 and 5Y. On each piece $\lambda$ and the forward rate $f$ are constant, so the closed form from §4 applies:
+
+| Piece | $\lambda$ | $f$ | $P(t_a)$ | $Q(t_a)$ | Default prob. | $\frac{\lambda}{\lambda+f}$ | $1-e^{-(\lambda+f)h}$ | Integral | × $(1-R)N$ |
+|---|---|---|---|---|---|---|---|---|---|
+| 0–0.5 | 0.748% | 2.50% | 1.000000 | 1.000000 | 0.003731 | 0.230193 | 0.016107 | 0.003708 | 22,246 |
+| 0.5–1 | 0.748% | 2.70% | 0.987578 | 0.996269 | 0.003717 | 0.216839 | 0.017090 | 0.003646 | 21,877 |
+| 1–2 | 1.255% | 2.90% | 0.974335 | 0.992552 | 0.012380 | 0.302071 | 0.040700 | 0.011890 | 71,337 |
+| 2–3 | 1.777% | 3.20% | 0.946485 | 0.980172 | 0.017260 | 0.356988 | 0.048548 | 0.016078 | 96,470 |
+| 3–5 | 2.366% | 3.40% | 0.916677 | 0.962912 | 0.044499 | 0.410308 | 0.108914 | 0.039445 | 236,673 |
+| **Total** | | | | | **0.081586** | | | **0.074767** | **448,602** |
+
+*The quarterly version, lined up with the premium periods, is in notebook Step 8.*
+
+Take the first piece as an example. With $\lambda + f = 3.2476\%$ over half a year, $1 - e^{-0.016238} = 0.016107$, so the integral is $0.230193 \times 1 \times 1 \times 0.016107 = 0.003708$. Multiplying by $(1-R)N = 6\text{mm}$ gives 22,246.
+
+A sanity check: undiscounted, the expected payout would be $6\text{mm} \times 8.1586\% = 489{,}518$. Discounting reduces it to 448,602, an average discount factor of 0.916. That corresponds to a typical default time of around three years, consistent with default risk being concentrated in the later, higher-hazard years.
+
+**Putting them together.** The MTM is $448{,}602 - 672{,}904 = -224{,}301$. Because the 5Y par spread is exactly 100bp, the protection leg also equals $0.01 \times 4.486025 \times 10\text{mm}$: the premium leg the market charges today. That equality is what "par" means.
+
 ### A maturity nobody quotes
 
 A 4.5-year CDS has no quote. Linearly interpolating the 3Y and 5Y spreads gives **93.75bp**. Pricing it off the hazard curve gives **95.87bp**, more than 2bp higher. The curve answer is the right one. A par spread is a weighted average of the hazard rates up to maturity. Between 3Y and 5Y the forward hazard is a constant 2.37%, well above the 3Y average, so the average rises quickly at first and then levels off. That makes the spread a *concave* function of maturity within the bucket, and a straight line underestimates it. In general, interpolate in the model's primitives (hazards), not in its outputs (spreads).
