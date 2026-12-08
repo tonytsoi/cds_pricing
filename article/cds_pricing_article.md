@@ -1,173 +1,341 @@
 # Pricing a Credit Default Swap from a Credit Curve
 ### From Par Spreads to Hazard Rates and Back
 
-*Draft skeleton. Each section lists what it must cover, the key equations, and the figures/tables that come from the companion notebook [`notebooks/cds_pricing_walkthrough.ipynb`](../notebooks/cds_pricing_walkthrough.ipynb). Section numbers match the notebook.*
-
-> **Audience:** practitioners comfortable with bonds, discounting and interest rate swaps, who want both the intuition and the maths behind CDS valuation.
+*Companion notebook: [`notebooks/cds_pricing_walkthrough.ipynb`](../notebooks/cds_pricing_walkthrough.ipynb). Every number, table and figure in this article comes from it, and each notebook step names the section it illustrates.*
 
 ---
 
 ## 0. TL;DR
 
-- The market quotes CDS as **spreads** at a handful of standard maturities.
-- We turn those spreads into a **term structure of default intensities (hazard rates)** and hence **survival probabilities**.
-- With survival probabilities and discount factors in hand, any CDS can be valued, including seasoned trades and non-standard maturities, and its risk (CS01, IR01, jump-to-default) can be computed.
-- *[Write 3–4 sentences, finishing with what the reader will be able to do afterwards.]*
+The CDS market quotes prices as **spreads** at a handful of standard maturities. A spread is not a default probability, and it does not directly tell you what an existing contract is worth. To get from quotes to values, we build a **credit curve**: a term structure of default intensities (hazard rates) that, combined with discount factors, reprices every quoted CDS exactly.
+
+Once that curve exists, everything else follows from two formulas, one for each leg of the swap. They let us value a seasoned trade, price a maturity nobody quotes, measure spread, rate and recovery risk, and convert between the "par spread" and "standard coupon plus upfront" ways of quoting. This article builds the whole chain step by step on an illustrative curve. A 10mm, 5-year protection position bought at 150bp is worth **−224k** when the market is at 100bp, carries **4.6k of CS01**, and agrees with QuantLib's ISDA engine to within **0.0003 points** of upfront.
 
 ---
 
 ## 1. Introduction
 
-- **What a CDS is:** insurance-like contract on the default of a reference entity. The protection buyer pays a periodic premium and the protection seller compensates the loss on default.
-- **Why price "from a curve":**
-  - Marking seasoned trades to market (the contract spread differs from today's par spread).
-  - Unwinds and novations.
-  - Pricing off-the-run / non-standard maturities.
-  - Relative value: comparing CDS-implied default probabilities with bonds, ratings, equity-implied measures.
-- **Roadmap** of the article, and pointer to the notebook.
+A **credit default swap** is a bilateral contract that transfers the default risk of a *reference entity*, such as a company or a sovereign, from one party to another. The **protection buyer** pays a regular premium. If the reference entity suffers a **credit event**, the **protection seller** compensates the buyer for the loss on a reference bond. Economically it is insurance against default, except that the buyer does not need to own the bond. That is why CDS are used to hedge, to take outright credit views, and to trade the basis against bonds.
+
+Pricing a *new* CDS at the market is trivial, because the market tells you the spread. The work starts when the contract you need to value is **not** the one being quoted:
+
+- **Mark-to-market of seasoned trades.** A position put on a year ago at 150bp has a contract spread, maturity and coupon schedule that no longer match anything on the screen.
+- **Unwinds and novations** need a cash price for exactly that position.
+- **Off-the-run maturities.** A hedge for a 4.5-year bond needs a 4.5-year spread, which nobody quotes.
+- **Relative value.** Comparing CDS-implied default probabilities with bond prices, ratings or equity-implied measures requires probabilities, not spreads.
+
+All four need the same object: a model of *when* the reference entity defaults, calibrated to the quotes. The rest of this article builds that object (§3–§5), uses it to price (§6) and to measure risk (§7), and then adds the market conventions that real CDS trade under (§8).
 
 ---
 
 ## 2. CDS Mechanics
 
-- **Contract terms:** reference entity, notional $N$, maturity $T$, credit events (bankruptcy, failure to pay, restructuring), recovery rate $R$.
-- **Premium (fee) leg:** the buyer pays spread $s$ × notional × accrual fraction, usually quarterly, until maturity or default. On default, the **accrued premium** since the last payment date is also paid.
-- **Protection (contingent) leg:** on default at time $\tau \le T$, the seller pays $(1-R)\,N$.
-- **Post-2009 "Big Bang" standardisation (brief, detail in §8):** fixed coupons (100bp / 500bp), with the difference from the fair spread settled as an **upfront** payment.
+A single-name CDS is defined by a **reference entity**, a **notional** $N$, a **maturity** $T$, the list of **credit events** that trigger it (bankruptcy, failure to pay and, depending on the contract, restructuring) and a **seniority** of the debt it references.
 
-> **[FIG 1]** Cash-flow diagram: premium payments at $t_1,\dots,t_n$ (contingent on survival) vs a single protection payment at $\tau$.
+It has two legs:
+
+- **Premium (fee) leg.** The buyer pays $s \cdot \Delta_i \cdot N$ on each quarterly payment date $t_i$, where $s$ is the contract spread and $\Delta_i$ the accrual fraction, for as long as the reference entity survives. If default happens between two payment dates, the buyer also pays the premium **accrued** since the last payment.
+- **Protection (contingent) leg.** If a credit event happens at $\tau \le T$, the seller pays $(1-R)\,N$, where $R$ is the **recovery rate**. Today this is settled in cash, with $R$ set by an industry auction after the event.
+
+![CDS cash flows to the protection buyer](figures/fig1_cashflows.png)
+
+*Figure 1. Cash flows for one default path. The buyer's premiums (blue) stop at default; a partial accrued premium is paid; the seller pays $(1-R)N$ (orange).*
+
+Since the 2009 "Big Bang" and "Small Bang" protocols, contracts are heavily standardised. Maturities fall on fixed quarterly dates, and the running premium is a **fixed coupon**, typically 100bp or 500bp. The difference between that coupon and the fair spread is paid as an **upfront**. We first build the pricing machinery in a stripped-down setting, then add these conventions in §8.
 
 ---
 
 ## 3. From Spreads to a Credit Curve: the Hazard Rate Model
 
-- **Hazard rate (default intensity)** $\lambda(t)$: the instantaneous conditional default rate,
-  $$\Pr(\tau \in [t, t+dt) \mid \tau > t) = \lambda(t)\,dt.$$
-- **Survival probability:**
-  $$Q(t) = \Pr(\tau > t) = \exp\!\left(-\int_0^t \lambda(u)\,du\right).$$
-- **Default density:** $-\dfrac{dQ}{dt} = \lambda(t)\,Q(t)$.
-- **The credit triangle:** with a flat hazard rate and continuous premium,
-  $$s \approx \lambda\,(1-R).$$
-  *Intuition:* the spread is the expected loss rate. *Limits:* discrete payments, accrual conventions and curve shape.
-- **Piecewise-constant hazard rates:** one $\lambda_k$ per maturity bucket $(T_{k-1}, T_k]$. This is the market standard because it is simple, matches the number of quotes, and has a closed-form survival function.
-- **Key assumption:** interest rates and default times are independent, so we can multiply discount factors and survival probabilities.
+### Default as the first jump of a Poisson process
+
+We model default time $\tau$ through its **hazard rate**, or default intensity, $\lambda(t)$: the probability of defaulting in the next instant, given survival so far,
+
+$$\Pr\left(\tau \in [t, t+dt) \mid \tau > t\right) = \lambda(t)\,dt.$$
+
+To turn this into a **survival probability** $Q(t) = \Pr(\tau > t)$, with $Q(0) = 1$, write the conditional probability as a ratio of survival probabilities, divide by $dt$, and solve the resulting ordinary differential equation:
+
+$$\lambda(t)\,dt = \frac{Q(t) - Q(t+dt)}{Q(t)} \;\Longrightarrow\; \frac{dQ}{dt} = -\lambda(t)\,Q(t) \;\Longrightarrow\; Q(t) = \exp\!\left(-\int_0^t \lambda(u)\,du\right).$$
+
+The middle step also gives the default density, $-dQ/dt = \lambda(t)\,Q(t)$: survive to $t$, then default at rate $\lambda(t)$. The derivation only uses the definition of $\lambda$, so it holds for any default time with a density. Describing default as the first jump of a Poisson process with intensity $\lambda(t)$ gives the same result, since $\Pr(\text{no jump by } t) = e^{-\int_0^t \lambda}$. The real modelling assumption is that $\lambda(t)$ is *deterministic*. If the intensity were random, $Q(t)$ would be $\mathbb{E}\big[e^{-\int_0^t \lambda}\big]$ instead.
+
+This is the **reduced-form** approach. It does not explain *why* firms default, as structural (Merton-type) models try to, but it fits market prices exactly and is the industry standard for CDS.
+
+If you know interest-rate curves, this should look familiar. $\lambda(t)$ plays the role of an instantaneous forward rate, and $Q(t)$ is a "credit discount factor". A defaultable payment of 1 at $t$, with zero recovery, is worth $P(t)\,Q(t)$, provided that interest rates and default are **independent**. We assume that independence throughout.
+
+### The credit triangle
+
+Suppose $\lambda$ is constant and the premium is paid continuously. Over the next instant the buyer pays $s\,dt$ and expects to receive $(1-R)\,\lambda\,dt$. Setting the two equal gives the **credit triangle**:
+
+$$s = \lambda\,(1-R) \qquad\Longleftrightarrow\qquad \lambda = \frac{s}{1-R}.$$
+
+A 5-year spread of 100bp with 40% recovery implies a default intensity of 1.67% a year, or about an **8% probability of default within five years**. The notebook checks this against the full pricer (Step 6). A flat 1.667% hazard prices a 5Y CDS at **100.39bp**. The 0.4bp gap comes from paying the premium quarterly in arrears instead of continuously. For back-of-the-envelope work the triangle is excellent.
+
+### Piecewise-constant hazards
+
+The market quotes several maturities, so one flat $\lambda$ cannot fit them all. The standard choice is a **piecewise-constant** hazard curve, with one value $\lambda_k$ per interval $(T_{k-1}, T_k]$ between quoted maturities:
+
+$$Q(t) = \exp\!\Big(-\sum_{j<k} \lambda_j\,(T_j - T_{j-1}) - \lambda_k\,(t - T_{k-1})\Big), \qquad t \in (T_{k-1}, T_k].$$
+
+It has exactly one parameter per quote, so the fit is exact and unique. Survival is available in closed form, and positivity is easy to check. It is the credit counterpart of "flat forwards" in rates, where the instantaneous forward rate is held constant between curve points (equivalently, discount factors are interpolated log-linearly), and it is what the ISDA Standard Model uses.
 
 ---
 
 ## 4. Valuing the Two Legs
 
-- **Discount factors** $P(t)$ from the risk-free (OIS) curve.
-- **Risky annuity / RPV01:** the PV of 1 unit of spread paid on the premium schedule:
-  $$\text{RPV01} = \sum_{i=1}^{n} \Delta_i\, P(t_i)\, Q(t_i) \;+\; \underbrace{\sum_{i=1}^{n} \frac{\Delta_i}{2}\, P(t_i)\,\big[Q(t_{i-1}) - Q(t_i)\big]}_{\text{accrued on default (approx.)}}$$
-- **Protection leg:**
-  $$\text{Prot} = (1-R)\int_0^T P(t)\,\big(-dQ(t)\big) \approx (1-R)\sum_{j} P(t_j)\,\big[Q(t_{j-1}) - Q(t_j)\big]$$
-  computed on a fine grid, or exactly under piecewise-constant $\lambda$ and $r$ (Appendix A).
-- **Mark-to-market (protection buyer):**
-  $$\text{MTM} = N\,\big[\text{Prot} - s_{\text{contract}} \cdot \text{RPV01}\big].$$
-- **Par spread:** the spread that makes MTM zero,
-  $$s_{\text{par}} = \frac{\text{Prot}}{\text{RPV01}}.$$
-- Useful identity: $\text{MTM} = N\,(s_{\text{par}} - s_{\text{contract}})\cdot\text{RPV01}$.
+Let $P(t)$ be the risk-free discount factor. Our illustrative zero curve runs from 2.5% to 3.5%, interpolated log-linearly in discount factors. We value each leg per unit notional.
 
-> **[FIG 2]** Survival probability $Q(t)$ and cumulative default probability $1-Q(t)$ out to 10Y.
+### Premium leg: the risky annuity
+
+The PV of paying 1 unit of spread a year, the **risky PV01** or **RPV01**, is
+
+$$\text{RPV01} = \underbrace{\sum_{i=1}^{n} \Delta_i\, P(t_i)\, Q(t_i)}_{\text{premiums paid if alive at } t_i} \;+\; \underbrace{\sum_{i=1}^{n} \frac{\Delta_i}{2}\, P(t_i)\,\big[Q(t_{i-1}) - Q(t_i)\big]}_{\text{accrued premium on default}}.$$
+
+The first term is a sum of survival-weighted, discounted coupons. The second approximates the premium accrued at default. It sums over mutually exclusive scenarios (default in period 1, 2, …, $n$), of which at most one can actually happen. If default falls in period $i$, which happens with probability $Q(t_{i-1}) - Q(t_i)$, then on average half the period's premium has accrued. The premium leg is worth $s \cdot \text{RPV01}$.
+
+### Protection leg
+
+The seller pays $(1-R)$ at the moment of default, so
+
+$$\text{Prot} = (1-R)\int_0^T P(t)\,\lambda(t)\,Q(t)\,dt = (1-R)\int_0^T P(t)\,\big(-dQ(t)\big).$$
+
+The intuitive way to compute it is to cut $[0,T]$ into small steps, find the default probability in each step and discount it. With piecewise-constant hazards and piecewise-constant forward rates, there is something better. On each interval where both the hazard $\lambda$ and the forward rate $f$ are constant, the integral has a **closed form** (Appendix A):
+
+$$\int_{t_a}^{t_b} P\,\lambda\,Q\,dt = \frac{\lambda}{\lambda+f}\,P(t_a)\,Q(t_a)\left(1 - e^{-(\lambda+f)(t_b-t_a)}\right).$$
+
+The notebook implements both versions. A daily grid matches the exact formula to about $10^{-8}$bp of spread, and even a quarterly grid is within $10^{-3}$bp.
+
+### Mark-to-market and par spread
+
+For a protection buyer paying contract spread $s_c$:
+
+$$\text{MTM} = N\left[\text{Prot} - s_c \cdot \text{RPV01}\right].$$
+
+The **par spread** is the contract spread that makes a new trade worth zero:
+
+$$s_{\text{par}} = \frac{\text{Prot}}{\text{RPV01}}.$$
+
+Substituting gives a very useful identity:
+
+$$\text{MTM} = N\,(s_{\text{par}} - s_c)\cdot\text{RPV01}.$$
+
+The value of an existing CDS is the spread difference times the risky annuity. RPV01 is to a CDS what duration is to a bond.
 
 ---
 
 ## 5. Bootstrapping the Hazard Curve from Par Spreads
 
-- **Inputs:** par spreads for 1Y, 2Y, 3Y, 5Y, 7Y, 10Y; recovery $R = 40\%$; discount curve.
-- **Algorithm (sequential root-finding):**
-  1. For the 1Y quote, solve for $\lambda_1$ such that the 1Y CDS has zero MTM at its par spread.
-  2. Holding $\lambda_1$ fixed, solve for $\lambda_2$ on $(1\text{Y}, 2\text{Y}]$ so the 2Y CDS prices at par.
-  3. Repeat to the last tenor.
-  - One-dimensional root-finder (Brent) per bucket.
-- **Sanity checks:**
-  - Hazard rates must be non-negative, otherwise the curve implies arbitrage (survival probabilities increase).
-  - Repricing every input instrument should give errors close to machine precision.
-  - Steeply inverted curves (distressed names) can push forward hazards towards zero or negative.
-- **Interpretation:** forward hazards vs average hazards; the relationship to the slope of the spread curve.
+The inputs are a recovery rate, the discount curve, and par spreads for the standard tenors. Our example uses an investment-grade name:
 
-> **[TABLE 1]** Tenor | Par spread | $\lambda_k$ | $Q(T_k)$ | Cumulative PD | Repricing error
-> **[FIG 3]** Step-function hazard curve overlaid on the input par spreads (scaled by $1/(1-R)$).
+| Tenor | 1Y | 2Y | 3Y | 5Y | 7Y | 10Y |
+|---|---|---|---|---|---|---|
+| Par spread (bp) | 45 | 60 | 75 | 100 | 115 | 125 |
+
+with $R = 40\%$.
+
+**The algorithm** is the credit analogue of stripping a yield curve:
+
+1. Find $\lambda_1$ on $(0, 1\text{Y}]$ such that the 1Y CDS has $\text{Prot} - s_1 \cdot \text{RPV01} = 0$.
+2. Holding $\lambda_1$ fixed, find $\lambda_2$ on $(1\text{Y}, 2\text{Y}]$ so that the 2Y CDS prices at par.
+3. Continue to the last tenor.
+
+Each step is a one-dimensional root search; the notebook uses Brent's method. The objective increases with $\lambda_k$, so a root exists exactly when the objective is negative at $\lambda_k = 0$. If not, the quotes would need a **negative** hazard rate, meaning survival probability that *increases* with time, which is an arbitrage. The code raises an error rather than return such a curve.
+
+| Tenor | Par spread (bp) | $s/(1-R)$ | Forward hazard $\lambda_k$ | Survival $Q(T_k)$ | Cumulative PD | Repricing error (bp) |
+|---|---|---|---|---|---|---|
+| 1Y | 45 | 0.750% | 0.748% | 0.9926 | 0.74% | $-4\times10^{-13}$ |
+| 2Y | 60 | 1.000% | 1.255% | 0.9802 | 1.98% | $5\times10^{-14}$ |
+| 3Y | 75 | 1.250% | 1.777% | 0.9629 | 3.71% | $3\times10^{-13}$ |
+| 5Y | 100 | 1.667% | 2.366% | 0.9184 | 8.16% | $7\times10^{-14}$ |
+| 7Y | 115 | 1.917% | 2.668% | 0.8707 | 12.93% | $3\times10^{-14}$ |
+| 10Y | 125 | 2.083% | 2.600% | 0.8054 | 19.46% | $-2\times10^{-13}$ |
+
+*Table 1. The bootstrapped credit curve.*
+
+![Survival, default probability and hazard curve](figures/fig2_fig3_curves.png)
+
+*Figure 2 (left): survival and cumulative default probability. Figure 3 (right): bootstrapped forward hazards against the credit-triangle values $s_k/(1-R)$.*
+
+Three observations:
+
+- **Exact fit.** Every input reprices to machine precision. The curve is a lossless re-encoding of the quotes.
+- **Forward vs average.** The credit-triangle values $s_k/(1-R)$ behave like *average* hazard rates out to $T_k$. The bootstrapped $\lambda_k$ are *forward* hazards for each bucket. With an upward-sloping spread curve the forwards sit above the averages, just as forward rates sit above zero rates on a rising yield curve.
+- **Curve shape carries information.** The 10Y bucket hazard (2.60%) is slightly *below* the 7Y bucket (2.67%), even though the 10Y spread is higher. The spread curve flattens, rising only 10bp from 7Y to 10Y, so the marginal default intensity beyond seven years is a little lower. This is invisible in thThat is a *risk-neutral* probability, which includes compensation for bearing default and liquidity risk, so it is typically well above historical default rates for the same rating.e spreads but obvious in the hazards. A steeply *inverted* curve, typical of distressed names, can push a forward hazard towards zero, and that is where the arbitrage check matters.
+
+The market-implied probability that this name defaults within ten years is about **19.5%**. That is a risk-neutral probability, which includes compensation for bearing default and liquidity risk, so it is typically well above historical default rates for the same rating.
 
 ---
 
 ## 6. Pricing a CDS off the Curve
 
-- **Seasoned trade:** 5Y protection bought at a contract spread of 150bp. Today's 5Y par spread is 100bp.
-  - Compute RPV01, protection PV, MTM and the unwind value.
-  - Sign conventions: who is in the money, and why.
-- **Non-standard maturity:** a 4.5Y CDS.
-  - Price it off the bootstrapped hazard curve. Do **not** linearly interpolate spreads, and explain why the two answers differ.
-- *[Discussion: the curve is the model-consistent interpolator across maturities.]*
+### A seasoned trade
+
+Suppose we bought 10mm of 5-year protection at **150bp** when the name looked riskier. Today the 5Y par spread is 100bp. The curve gives:
+
+| Quantity | Value |
+|---|---|
+| RPV01 | 4.486 years |
+| Protection leg PV | 448,602 |
+| Premium leg PV at 150bp | 672,904 |
+| Par spread | 100.00bp |
+| **MTM to the buyer** | **−224,301** |
+
+The check $N\,(s_{par} - s_c)\,\text{RPV01} = 10\text{mm} \times (-50\text{bp}) \times 4.486 = -224{,}301$ matches exactly. The buyer is paying 50bp a year above the market for protection that will last, in risk-adjusted present value terms, about 4.5 years. To **unwind**, the buyer pays the seller 224k. The alternative is to sell 5-year protection at 100bp, which leaves a locked-in 50bp a year paid on a risky annuity. The two are economically identical.
+
+### A maturity nobody quotes
+
+A 4.5-year CDS has no quote. Linearly interpolating the 3Y and 5Y spreads gives **93.75bp**. Pricing it off the hazard curve gives **95.87bp**, more than 2bp higher. The curve answer is the right one. A par spread is a weighted average of the hazard rates up to maturity. Between 3Y and 5Y the forward hazard is a constant 2.37%, well above the 3Y average, so the average rises quickly at first and then levels off. That makes the spread a *concave* function of maturity within the bucket, and a straight line underestimates it. In general, interpolate in the model's primitives (hazards), not in its outputs (spreads).
 
 ---
 
 ## 7. Risk Measures
 
-- **CS01 (credit spread sensitivity):** bump the input par spreads by 1bp, re-bootstrap, reprice.
-  - Parallel CS01.
-  - Bucketed CS01 (one tenor at a time), which shows where the risk sits on the curve.
-  - Why $\text{CS01} \approx N\cdot\text{RPV01}\cdot 1\text{bp}$, and when this breaks down (large MTM, steep curves).
-- **IR01:** bump the discount curve by 1bp.
-- **Recovery sensitivity:** with spreads held fixed, a change in $R$ changes the implied hazards. The effect largely cancels for a par trade but not for an off-market one.
-- **Jump-to-default (JTD):** the P&L if the name defaults immediately, $(1-R)N - \text{MTM}$ for the protection buyer.
+Risk is measured the way a trading desk would: bump the **market quotes**, re-bootstrap the curve, and reprice. For the seasoned 10mm 5Y trade at 150bp:
 
-> **[FIG 4]** Bucketed CS01 bar chart for the seasoned 5Y trade.
+| Measure | Definition | Value |
+|---|---|---|
+| CS01 (parallel) | all spreads +1bp | **+4,574** |
+| … approximation | $N \cdot \text{RPV01} \cdot 1\text{bp}$ | 4,486 |
+| … sum of bucketed CS01 | one tenor at a time | 4,575 |
+| IR01 | zero rates +1bp | +57 |
+| Recovery +1% | this (off-market) trade | +123 |
+| Recovery +1% | a par (100bp) trade | 0 |
+| Jump-to-default | $(1-R)N - \text{MTM}$ | +6,224,301 |
+
+![Bucketed CS01](figures/fig4_bucketed_cs01.png)
+
+*Figure 4. Bucketed CS01: the MTM change when each par spread is bumped by 1bp on its own.*
+
+**CS01 and RPV01.** The rule of thumb $\text{CS01} \approx N\cdot\text{RPV01}\cdot1\text{bp}$ comes from differentiating $\text{MTM} = N(s_{par}-s_c)\,\text{RPV01}$ while holding RPV01 fixed. The exact derivative has an extra term, $N(s_{par}-s_c)\,\partial\text{RPV01}/\partial s$. Wider spreads mean more default risk and a smaller RPV01. Because this trade is 50bp out of the money ($s_{par} < s_c$), the extra term is *positive* and the true CS01 is about 2% larger than the approximation. For a trade near par the approximation is exact to first order. For deeply off-market trades, or for distressed names where RPV01 changes quickly, it breaks down. The bump-and-rebootstrap number is the reliable one.
+
+**Bucketed CS01.** Almost all the risk sits in the 5Y bucket, as expected. Two details explain the rest. The 7Y and 10Y buckets are **exactly zero**, because the bootstrap is sequential: later quotes only change hazards *after* 5Y, which a 5Y trade never sees. The small positive numbers at 1Y–3Y come from redistributing default probability *within* the first five years. Bumping the 3Y spread with the 5Y spread held fixed moves default probability earlier, which slightly reduces the RPV01 on which the buyer is overpaying.
+
+**IR01** is small and positive. The MTM is negative, so discounting it more heavily makes it less negative. CDS have little rate risk compared with bonds, because no principal is exchanged.
+
+**Recovery.** If spreads are held fixed, assuming a higher recovery forces higher hazard rates ($\lambda \approx s/(1-R)$). For a par trade the two effects cancel exactly, so recovery barely matters when marking near-par positions. For off-market trades it does not cancel: higher hazards shrink the RPV01 on which the spread difference is paid. Recovery risk becomes material in distressed names and in positions with large upfronts.
+
+**Jump-to-default** is by far the largest number. If the name defaults tomorrow the buyer receives $(1-R)N = 6\text{mm}$ and loses a position marked at −224k. Spread sensitivities describe the risk of spreads moving; JTD describes the risk of the event the contract exists for.
 
 ---
 
 ## 8. Market Conventions (ISDA-Style)
 
-- **Dates and schedules:**
-  - IMM roll dates (20 Mar / 20 Jun / 20 Sep / 20 Dec); standard maturities roll semi-annually (Mar/Sep).
-  - ACT/360 accrual; business day adjustment (following); last period includes the maturity date.
-  - Step-in date $T+1$; cash settlement $T+3$ business days.
-  - Full first coupon is paid by the buyer, with accrued premium rebated at trade.
-- **Standard coupon + upfront:**
-  $$\text{Upfront} = N\,(s_{\text{par}} - c)\cdot\text{RPV01} \quad (\text{approximately, before accrued}).$$
-- **Quoted spread vs par spread:**
-  - Quoted spread: a single flat-hazard-curve spread used to communicate the upfront.
-  - Par spread: what the full bootstrapped curve implies.
-  - Converting a quoted spread to an upfront via a flat hazard curve (the ISDA Standard Model "converter").
-- **How much do conventions matter?** Compare the simplified model with the ISDA-style one.
+Everything so far used year fractions and exact 1-, 2-, … 5-year maturities. Real CDS trade on standardised terms set by the 2009 Big Bang and Small Bang protocols and implemented in the **ISDA CDS Standard Model**. The notebook (Step 10) adds the main ones.
 
-> **[TABLE 2]** Metric | Simplified model | ISDA-style | Difference (bp / currency)
+**Dates.**
+
+- Maturities fall on **IMM dates**, 20 Jun or 20 Dec. Since 2015, on-the-run contracts **roll semi-annually** on 20 Mar and 20 Sep. Our valuation date, 26 Nov 2026, is after the September roll, so the "5Y" contract matures on **20 Dec 2031** (about 5.07 years).
+- Premium accrues **ACT/360** in quarterly periods from the previous IMM date, adjusted to the following business day. The final period runs to the unadjusted maturity date and includes it.
+- Protection starts on the **step-in date** $T+1$, and cash settles on $T+3$ business days.
+
+**Full first coupon and accrued.** Every contract pays a full first coupon on the next IMM date, however recently it was traded. The seller compensates by **rebating the accrued premium** at settlement: here 67 days from 21 Sep 2026, or 18,611 on 10mm at 100bp.
+
+**Standard coupon plus upfront.** The running coupon $c$ is fixed (100bp for most investment-grade names, 500bp for high yield). Value is exchanged upfront:
+
+$$\text{Upfront}_{\text{clean}} = N\,\big[\text{Prot} - c\cdot\text{RPV01}_{\text{clean}}\big] = N\,(s_{par} - c)\cdot\text{RPV01}_{\text{clean}},$$
+
+where $\text{RPV01}_{\text{clean}}$ is the full-coupon annuity less the accrued fraction. Bootstrapping our quotes as IMM-dated contracts gives:
+
+| Tenor | Maturity | Par spread | Hazard | Upfront (points) | Clean upfront | Accrued rebate | Cash settlement |
+|---|---|---|---|---|---|---|---|
+| 1Y | 20 Dec 2027 | 45 | 0.760% | −0.582 | −58,207 | 18,611 | −76,818 |
+| 3Y | 20 Dec 2029 | 75 | 1.821% | −0.732 | −73,159 | 18,611 | −91,770 |
+| 5Y | 20 Dec 2031 | 100 | 2.416% | 0.000 | 0 | 18,611 | −18,611 |
+| 10Y | 20 Dec 2036 | 125 | 2.643% | +1.993 | +199,322 | 18,611 | +180,711 |
+
+*Positive amounts are paid by the protection buyer, per 10mm.*
+
+When the spread is below the coupon, the buyer overpays through the coupon and is compensated with a negative upfront. When it is above, the buyer pays upfront.
+
+**Quoted spread versus par spread.** Dealers often quote a standard-coupon CDS as a single **quoted spread**. It is converted to an upfront by fitting a *flat* hazard curve to it and pricing the contract at the coupon. This is a quoting convention, distinct from the par spread implied by the full curve.
+
+**How much do conventions matter?** Pricing the standard 5Y and 10Y contracts three ways:
+
+| | 5Y Simplified | 5Y ISDA curve | 5Y Quoted spread | 10Y Simplified | 10Y ISDA curve | 10Y Quoted spread |
+|---|---|---|---|---|---|---|
+| Par spread (bp) | 100.72 | 100.00 | 100.00 | 125.17 | 125.00 | 125.00 |
+| RPV01 | 4.540 | 4.601 | 4.564 | 7.869 | 7.970 | 7.870 |
+| Upfront (points) | 0.033 | 0.000 | 0.000 | 1.981 | 1.993 | 1.968 |
+| Upfront on 10mm | 3,256 | 0 | 0 | 198,049 | 199,322 | 196,809 |
+
+*Table 2. "Simplified" uses the §5 curve, which treats the quotes as exact-year tenors.*
+
+- **Maturity dates matter at the basis-point level.** Treating the quotes as exact 5-year tenors misprices the actual 20 Dec 2031 contract by 0.7bp of spread, about 3k on 10mm. That is irrelevant for intuition but not for a P&L report.
+- **Day count shows up in the annuity.** ISDA RPV01s are about 1.3% larger, mostly because ACT/360 pays 365/360 of the premium each calendar year. The bootstrap compensates with slightly higher hazards (2.42% against 2.37% in the 5Y bucket), so the quotes still reprice.
+- **The same price can carry different risk.** At 5Y the quoted-spread convention and the full curve agree on the upfront (zero) but not on RPV01 (4.56 against 4.60). The flat curve puts more default probability into the early years. At 10Y the two upfronts differ by 0.025 points, and the gap grows with the slope of the curve. Hence the market practice of quoting with the flat convention and valuing and hedging with the full curve.
+
+**Validation.** As an independent check, the notebook rebuilds the curve with QuantLib's `PiecewiseFlatHazardRate` and prices with its `IsdaCdsEngine`. The bootstrapped hazards agree to within **0.2bp**, and the 10Y upfront is 1.9932 points against QuantLib's 1.9935. The most likely sources of the residual are two simplifications we made: a half-period approximation to accrued-on-default, which the ISDA model integrates exactly (Appendix A), and an undiscounted accrued rebate.
 
 ---
 
 ## 9. Limitations and Extensions
 
-- Recovery is uncertain, and correlated with default rates in practice.
-- Rate–default independence assumption.
-- Counterparty risk (CVA/DVA) and clearing.
-- CDS–bond basis.
-- Index CDS (CDX / iTraxx) and index–constituent basis.
-- Stochastic intensity models (e.g. CIR intensity) for options and CVA.
+The framework here is the market standard, but it rests on simplifying assumptions:
+
+- **Recovery is a fixed input.** In reality it is uncertain, varies by seniority and sector, and tends to fall when defaults cluster. The 40% convention is a market agreement, not an estimate.
+- **Rates and default are independent.** This is reasonable for most corporates, but less so for sovereigns, banks, or wrong-way-risk situations.
+- **No counterparty risk.** The protection seller can also default, a lesson from 2008. Uncleared trades carry CVA and DVA adjustments, and most index and many single-name CDS are now centrally cleared.
+- **Deterministic intensities.** Pricing *options* on CDS, or computing CVA, requires stochastic intensity models (e.g. CIR-type intensities) because spread volatility then matters.
+- **CDS–bond basis.** CDS spreads and bond spreads on the same name differ, because of funding costs, the cheapest-to-deliver option, liquidity and technical demand. The curve here is CDS-implied and says nothing about bonds without further work.
+- **Index CDS** (CDX, iTraxx) use the same machinery with a single flat curve for the index, plus adjustments for the basis against their constituents.
 
 ---
 
 ## 10. Conclusion
 
-- *[Key takeaways in 3–5 bullets: the curve as a translator between quotes and probabilities; bootstrapping; legs; risk; conventions.]*
-- *[Pointer to the notebook and suggested exercises.]*
+- A credit curve **translates** market spreads into survival probabilities. A piecewise-constant hazard curve does this exactly, uniquely and with a built-in arbitrage check.
+- Two formulas do all the pricing: the **risky annuity** (RPV01) and the **protection leg**. Their ratio is the par spread, and $N(s_{par} - s_c)\,\text{RPV01}$ is the value of any existing trade.
+- **Interpolate in hazards, not spreads.** The curve is the model-consistent way to price maturities and dates the market does not quote.
+- **Risk comes from re-bootstrapping.** CS01 is close to, but not equal to, RPV01 × 1bp. Bucketed risk sits at and before the trade's maturity, and jump-to-default dwarfs everything else.
+- **Conventions are worth basis points, not concepts.** IMM dates, ACT/360, the full first coupon and the standard-coupon upfront change numbers at the level of a P&L report, but nothing about the method.
+
+The companion notebook builds every piece from scratch in NumPy/SciPy (about 400 lines including the plots) and ends with exercises: an inverted curve, a high-yield name with a 500bp coupon, and the effect of recovery assumptions. Changing the inputs and re-running is the quickest way to build intuition.
 
 ---
 
 ## Appendix A. Closed-Form Leg Integrals under Piecewise-Constant $\lambda$ and $r$
 
-- On a sub-interval $[t_a, t_b]$ with constant hazard $\lambda$ and constant forward rate $f$:
-  $$\int_{t_a}^{t_b} P(t)\,\lambda\,Q(t)\,dt = \frac{\lambda}{\lambda + f}\,P(t_a)Q(t_a)\left(1 - e^{-(\lambda+f)(t_b - t_a)}\right).$$
-- Accrual-on-default integral (ISDA Standard Model form). *[Derive.]*
-- Handling the limit $\lambda + f \to 0$. *[Taylor expansion.]*
+Split $[0, T]$ at every knot of the hazard curve and of the discount curve. On each sub-interval $[t_a, t_b]$ of length $h = t_b - t_a$, the hazard $\lambda$ and the forward rate $f$ are constant, so
+
+$$P(t)\,Q(t) = P(t_a)\,Q(t_a)\,e^{-(\lambda+f)(t-t_a)}.$$
+
+**Protection leg.** With $k = \lambda + f$,
+
+$$\int_{t_a}^{t_b} P(t)\,\lambda\,Q(t)\,dt = \lambda\,P(t_a)\,Q(t_a)\int_0^h e^{-ku}\,du = \frac{\lambda}{k}\,P(t_a)\,Q(t_a)\left(1 - e^{-kh}\right).$$
+
+When $k \to 0$ (e.g. very low rates and hazards), use $\frac{1-e^{-kh}}{k} = h\left(1 - \frac{kh}{2} + O(k^2h^2)\right)$ to avoid dividing by zero. The notebook switches to this expansion when $|kh| < 10^{-10}$.
+
+**Accrued on default (exact).** If default happens at time $u$ after the start of a premium period, the accrued premium is proportional to $u$. On a sub-interval starting $t_a$, the contribution is proportional to
+
+$$\int_0^h u\,\lambda\,P(t_a)Q(t_a)\,e^{-ku}\,du = \lambda\,P(t_a)\,Q(t_a)\,\frac{1 - e^{-kh}(1 + kh)}{k^2},$$
+
+with limit $\lambda P(t_a) Q(t_a)\, h^2/2$ as $k \to 0$. The ISDA Standard Model uses this exact form, while the article's half-period approximation replaces it with $\frac{\Delta_i}{2}[Q(t_{i-1}) - Q(t_i)]$, discounted at the payment date. This is one of the simplifications behind the ~0.2bp hazard differences against QuantLib in §8, and implementing the exact form is a natural extension of the notebook.
 
 ## Appendix B. Glossary
 
-*[CDS, reference entity, credit event, recovery rate, hazard rate, survival probability, RPV01 / risky annuity, par spread, quoted spread, standard coupon, upfront, CS01, IR01, JTD, IMM date, step-in date.]*
+| Term | Meaning |
+|---|---|
+| Reference entity | The company or sovereign whose default the CDS references |
+| Credit event | Contractual trigger: bankruptcy, failure to pay, (sometimes) restructuring |
+| Recovery rate $R$ | Fraction of par recovered on default; set by auction after a credit event |
+| Hazard rate $\lambda(t)$ | Instantaneous conditional default rate (default intensity) |
+| Survival probability $Q(t)$ | Probability of no default before $t$ |
+| RPV01 / risky annuity | PV of paying 1 unit of spread a year until maturity or default |
+| Par spread | Contract spread that gives a new CDS zero value: $\text{Prot}/\text{RPV01}$ |
+| Quoted spread | Flat-curve spread used to communicate a standard-coupon upfront |
+| Standard coupon | Fixed running premium (100bp / 500bp) of a post-2009 contract |
+| Upfront | Cash exchanged at trade to compensate for coupon ≠ fair spread |
+| CS01 | MTM change for a +1bp move in par spreads |
+| IR01 | MTM change for a +1bp move in interest rates |
+| Jump-to-default (JTD) | MTM change if the reference entity defaults immediately |
+| IMM date | 20 Mar / Jun / Sep / Dec; CDS payment and maturity dates |
+| Step-in date | $T+1$: the date protection starts |
 
 ## Appendix C. References
 
 1. D. O'Kane, *Modelling Single-name and Multi-name Credit Derivatives*, Wiley, 2008.
 2. D. O'Kane and S. Turnbull, "Valuation of Credit Default Swaps", Lehman Brothers Fixed Income Quantitative Credit Research, 2003.
-3. J. Hull and A. White, "Valuing Credit Default Swaps I: No Counterparty Default Risk", *Journal of Derivatives*, 2000.
+3. J. Hull and A. White, "Valuing Credit Default Swaps I: No Counterparty Default Risk", *Journal of Derivatives*, 8(1), 2000.
 4. ISDA, *CDS Standard Model* documentation and source code (cdsmodel.com).
 5. Markit, *The CDS Big Bang: Understanding the Changes to the Global CDS Contract and North American Conventions*, 2009.
+6. QuantLib, `CreditDefaultSwap`, `IsdaCdsEngine` and `PiecewiseFlatHazardRate` documentation (quantlib.org).

@@ -10,10 +10,10 @@ Everything is built from scratch with NumPy/SciPy so each formula is visible. Qu
 
 | Path | Description |
 |---|---|
-| [article/cds_pricing_article.md](article/cds_pricing_article.md) | The article (currently a skeleton) |
-| [notebooks/cds_pricing_walkthrough.ipynb](notebooks/cds_pricing_walkthrough.ipynb) | Step-by-step worked example (currently a scaffold) |
+| [article/cds_pricing_article.md](article/cds_pricing_article.md) | The article |
+| [notebooks/cds_pricing_walkthrough.ipynb](notebooks/cds_pricing_walkthrough.ipynb) | Step-by-step worked example (executed, with outputs) |
 
-Section numbers in the article and the notebook match, and figures/tables in the article (`[FIG n]`, `[TABLE n]`) are produced by the notebook.
+Each notebook step names the article section it illustrates, and the notebook saves the article's figures to `article/figures/`.
 
 ## Running
 
