@@ -257,9 +257,22 @@ Risk is measured the way a trading desk would: bump the **market quotes**, re-bo
 
 **Bucketed CS01.** Almost all the risk sits in the 5Y bucket, as expected. Two details explain the rest. The 7Y and 10Y buckets are **exactly zero**, because the bootstrap is sequential: later quotes only change hazards *after* 5Y, which a 5Y trade never sees. The small positive numbers at 1Y–3Y come from redistributing default probability *within* the first five years. Bumping the 3Y spread with the 5Y spread held fixed moves default probability earlier, which slightly reduces the RPV01 on which the buyer is overpaying.
 
+**Parallel vs bucketed in practice.** The parallel CS01 answers "what if the whole curve moves?". The bucketed CS01 answers "where on the curve is my risk?", and its buckets add up to the parallel number to first order (4,575 against 4,574 here). The distinction matters in two ways:
+
+| Bucket | Seasoned trade | 5Y hedge | Hedged net | 5Y/10Y curve trade |
+|---|---|---|---|---|
+| 1Y–3Y | 53 | 0 | 53 | 0 |
+| 5Y | 4,522 | −4,522 | 0 | +4,485 |
+| 7Y | 0 | 0 | 0 | 0 |
+| 10Y | 0 | 0 | 0 | −4,487 |
+| **Sum** | **4,575** | **−4,522** | **53** | **−1** |
+
+- **Hedging.** A par CDS carries all its bucketed CS01 in its own tenor, because bumping any other quote leaves its par spread, and so its zero MTM, unchanged. Each bucket can therefore be hedged with the CDS of that tenor. Selling **10.08mm** of 5Y protection at par cancels the seasoned trade's 5Y bucket: $\text{hedge notional} = 10\text{mm} \times 4{,}522 / 4{,}485$, the ratio of the trade's 5Y CS01 to that of 10mm of the par 5Y CDS. The off-market trade needs slightly more than 10mm because of the extra $(s_{par} - s_c)\,\partial\text{RPV01}/\partial s$ term. That leaves 53 in the 1Y–3Y buckets, which only short-dated CDS could hedge.
+- **Hidden curve risk.** Buy 10mm of 5Y protection and sell **5.73mm** of 10Y protection, sized so the parallel CS01s cancel. The parallel CS01 is exactly zero, so the book looks flat. The buckets show a long-5Y, short-10Y position of about ±4,486 per bp, which gains if the curve flattens and loses if it steepens. This is why desks set limits on both parallel and bucketed CS01.
+
 **IR01** is small and positive. The MTM is negative, so discounting it more heavily makes it less negative. CDS have little rate risk compared with bonds, because no principal is exchanged.
 
-**Recovery.** If spreads are held fixed, assuming a higher recovery forces higher hazard rates ($\lambda \approx s/(1-R)$). For a par trade the two effects cancel exactly, so recovery barely matters when marking near-par positions. For off-market trades it does not cancel: higher hazards shrink the RPV01 on which the spread difference is paid. Recovery risk becomes material in distressed names and in positions with large upfronts.
+**Recovery.** If spreads are held fixed, assuming a higher recovery forces higher hazard rates ($\lambda \approx s/(1-R)$). For a par trade the two effects cancel exactly, so recovery barely matters when marking near-par positions. For off-market trades it does not cancel: higher hazards shrink the RPV01 on which the spread difference is paid. Because the quotes are unchanged, $s_{par} - s_c$ stays at −50bp and the whole MTM change comes through RPV01. The +123 therefore implies $\Delta\text{RPV01} = 122.57 / (10\text{mm} \times -0.005) = -0.00245$. With more frequent (but cheaper) defaults, the buyer's 50bp overpayment is expected to stop slightly sooner, so the position is slightly less negative. Recovery risk becomes material in distressed names and in positions with large upfronts.
 
 **Jump-to-default** is by far the largest number. If the name defaults tomorrow the buyer receives $(1-R)N = 6\text{mm}$ and loses a position marked at −224k. Spread sensitivities describe the risk of spreads moving; JTD describes the risk of the event the contract exists for.
 
@@ -267,7 +280,7 @@ Risk is measured the way a trading desk would: bump the **market quotes**, re-bo
 
 ## 8. Market Conventions (ISDA-Style)
 
-Everything so far used year fractions and exact 1-, 2-, … 5-year maturities. Real CDS trade on standardised terms set by the 2009 Big Bang and Small Bang protocols and implemented in the **ISDA CDS Standard Model**. The notebook (Step 10) adds the main ones.
+Everything so far used year fractions and exact 1-, 2-, … 5-year maturities. Real CDS trade on standardised terms set by the 2009 Big Bang and Small Bang protocols after the financial crisis and implemented in the **ISDA CDS Standard Model**. The notebook (Step 10) adds the main ones.
 
 **Dates.**
 
@@ -308,7 +321,7 @@ When the spread is below the coupon, the buyer overpays through the coupon and i
 *Table 2. "Simplified" uses the §5 curve, which treats the quotes as exact-year tenors.*
 
 - **Maturity dates matter at the basis-point level.** Treating the quotes as exact 5-year tenors misprices the actual 20 Dec 2031 contract by 0.7bp of spread, about 3k on 10mm. That is irrelevant for intuition but not for a P&L report.
-- **Day count shows up in the annuity.** ISDA RPV01s are about 1.3% larger, mostly because ACT/360 pays 365/360 of the premium each calendar year. The bootstrap compensates with slightly higher hazards (2.42% against 2.37% in the 5Y bucket), so the quotes still reprice.
+- **Day count shows up in the annuity.** ISDA RPV01s are about 1.3% larger, mostly because ACT/360 pays 365/360 of the premium each calendar year. The bootstrap compensates with slightly higher hazards (2.42% against 2.37% in the 5Y bucket), so the quotes still reprice. The credit triangle predicts most of this: with ACT/360 accrual it becomes $s \cdot \frac{365}{360} \approx \lambda(1-R)$, which scales the hazards by 1.0139, taking the 5Y bucket from 2.366% to 2.399%. The remaining gap comes from the bucket edges moving to the IMM maturity dates. One practical consequence is that spreads quoted on different day counts are not directly comparable. 100bp on a CDS is about 101.4bp on an ACT/365 basis, so comparing CDS with bond spreads (the CDS–bond basis) needs a day-count adjustment first.
 - **The same price can carry different risk.** At 5Y the quoted-spread convention and the full curve agree on the upfront (zero) but not on RPV01 (4.56 against 4.60). The flat curve puts more default probability into the early years. At 10Y the two upfronts differ by 0.025 points, and the gap grows with the slope of the curve. Hence the market practice of quoting with the flat convention and valuing and hedging with the full curve.
 
 **Validation.** As an independent check, the notebook rebuilds the curve with QuantLib's `PiecewiseFlatHazardRate` and prices with its `IsdaCdsEngine`. The bootstrapped hazards agree to within **0.2bp**, and the 10Y upfront is 1.9932 points against QuantLib's 1.9935. The most likely sources of the residual are two simplifications we made: a half-period approximation to accrued-on-default, which the ISDA model integrates exactly (Appendix A), and an undiscounted accrued rebate.
@@ -321,7 +334,7 @@ The framework here is the market standard, but it rests on simplifying assumptio
 
 - **Recovery is a fixed input.** In reality it is uncertain, varies by seniority and sector, and tends to fall when defaults cluster. The 40% convention is a market agreement, not an estimate.
 - **Rates and default are independent.** This is reasonable for most corporates, but less so for sovereigns, banks, or wrong-way-risk situations.
-- **No counterparty risk.** The protection seller can also default, a lesson from 2008. Uncleared trades carry CVA and DVA adjustments, and most index and many single-name CDS are now centrally cleared.
+- **No counterparty risk.** The protection seller can also default, a lesson from 2008. Uncleared trades carry CVA and DVA adjustments, so their value is $V_{\text{risk-free}} - \text{CVA} + \text{DVA}$. **CVA** (credit valuation adjustment) is the expected loss if the *counterparty* defaults while the trade is worth something to you: its loss rate $(1-R_C)$ times your expected positive exposure, weighted by its default probabilities (typically bootstrapped from its own CDS curve, as in §5). **DVA** (debit valuation adjustment) is the mirror image for your own default. For a protection buyer, the exposure to the seller jumps to roughly $(1-R)N$ if the reference entity defaults. If the seller's default is correlated with the reference entity's (wrong-way risk), that exposure peaks just when the seller is least able to pay. Most index and many single-name CDS are now centrally cleared, and margining there reduces these adjustments to little more than this jump ("gap") risk, the sudden jump in value at a reference default, before margin can be called.
 - **Deterministic intensities.** Pricing *options* on CDS, or computing CVA, requires stochastic intensity models (e.g. CIR-type intensities) because spread volatility then matters.
 - **CDS–bond basis.** CDS spreads and bond spreads on the same name differ, because of funding costs, the cheapest-to-deliver option, liquidity and technical demand. The curve here is CDS-implied and says nothing about bonds without further work.
 - **Index CDS** (CDX, iTraxx) use the same machinery with a single flat curve for the index, plus adjustments for the basis against their constituents.
@@ -334,29 +347,110 @@ The framework here is the market standard, but it rests on simplifying assumptio
 - Two formulas do all the pricing: the **risky annuity** (RPV01) and the **protection leg**. Their ratio is the par spread, and $N(s_{par} - s_c)\,\text{RPV01}$ is the value of any existing trade.
 - **Interpolate in hazards, not spreads.** The curve is the model-consistent way to price maturities and dates the market does not quote.
 - **Risk comes from re-bootstrapping.** CS01 is close to, but not equal to, RPV01 × 1bp. Bucketed risk sits at and before the trade's maturity, and jump-to-default dwarfs everything else.
-- **Conventions are worth basis points, not concepts.** IMM dates, ACT/360, the full first coupon and the standard-coupon upfront change numbers at the level of a P&L report, but nothing about the method.
-
-The companion notebook builds every piece from scratch in NumPy/SciPy (about 400 lines including the plots) and ends with exercises: an inverted curve, a high-yield name with a 500bp coupon, and the effect of recovery assumptions. Changing the inputs and re-running is the quickest way to build intuition.
+- **Conventions change the numbers, not the method.** IMM dates, ACT/360, the full first coupon and the standard-coupon upfront move prices by basis points (enough to matter for P&L and hedging), but the same bootstrap and leg pricers handle them unchanged.
 
 ---
 
 ## Appendix A. Closed-Form Leg Integrals under Piecewise-Constant $\lambda$ and $r$
 
-Split $[0, T]$ at every knot of the hazard curve and of the discount curve. On each sub-interval $[t_a, t_b]$ of length $h = t_b - t_a$, the hazard $\lambda$ and the forward rate $f$ are constant, so
+Both legs are integrals over the default time. This appendix derives closed forms for them, step by step, under the article's two curve assumptions: piecewise-constant hazard rates and piecewise-constant forward rates.
 
-$$P(t)\,Q(t) = P(t_a)\,Q(t_a)\,e^{-(\lambda+f)(t-t_a)}.$$
+### A.1 Splitting the integral into pieces
 
-**Protection leg.** With $k = \lambda + f$,
+Collect every knot of the hazard curve (1, 2, 3, 5Y, …) and every knot of the discount curve (0.5, 1, 2, 3, 5Y, …), and sort them. Between two consecutive knots $t_a < t_b$, with $h = t_b - t_a$, **both** the hazard rate $\lambda$ and the forward rate $f$ are constant. For the 5Y trade in §6 the pieces are $[0, 0.5]$, $[0.5, 1]$, $[1, 2]$, $[2, 3]$ and $[3, 5]$.
 
-$$\int_{t_a}^{t_b} P(t)\,\lambda\,Q(t)\,dt = \lambda\,P(t_a)\,Q(t_a)\int_0^h e^{-ku}\,du = \frac{\lambda}{k}\,P(t_a)\,Q(t_a)\left(1 - e^{-kh}\right).$$
+Any integral over $[0, T]$ is the sum of the integrals over these pieces, so it is enough to solve one piece.
 
-When $k \to 0$ (e.g. very low rates and hazards), use $\frac{1-e^{-kh}}{k} = h\left(1 - \frac{kh}{2} + O(k^2h^2)\right)$ to avoid dividing by zero. The notebook switches to this expansion when $|kh| < 10^{-10}$.
+### A.2 Discount factor and survival within a piece
 
-**Accrued on default (exact).** If default happens at time $u$ after the start of a premium period, the accrued premium is proportional to $u$. On a sub-interval starting $t_a$, the contribution is proportional to
+By definition of the forward rate and the hazard rate,
 
-$$\int_0^h u\,\lambda\,P(t_a)Q(t_a)\,e^{-ku}\,du = \lambda\,P(t_a)\,Q(t_a)\,\frac{1 - e^{-kh}(1 + kh)}{k^2},$$
+$$\frac{dP}{dt} = -f\,P(t), \qquad \frac{dQ}{dt} = -\lambda\,Q(t).$$
 
-with limit $\lambda P(t_a) Q(t_a)\, h^2/2$ as $k \to 0$. The ISDA Standard Model uses this exact form, while the article's half-period approximation replaces it with $\frac{\Delta_i}{2}[Q(t_{i-1}) - Q(t_i)]$, discounted at the payment date. This is one of the simplifications behind the ~0.2bp hazard differences against QuantLib in §8, and implementing the exact form is a natural extension of the notebook.
+With $f$ and $\lambda$ constant on the piece, each is a simple exponential decay from its value at the start of the piece:
+
+$$P(t) = P(t_a)\,e^{-f(t - t_a)}, \qquad Q(t) = Q(t_a)\,e^{-\lambda(t - t_a)}.$$
+
+Multiplying them and writing $k = \lambda + f$ and $u = t - t_a$ (time since the start of the piece):
+
+$$P(t)\,Q(t) = P(t_a)\,Q(t_a)\,e^{-k u}, \qquad 0 \le u \le h.$$
+
+$P(t_a)$ and $Q(t_a)$ are known numbers: they are where the previous piece ended. In the notebook, $f$ and $\lambda$ are read off the curves as $f = \ln\!\big(P(t_a)/P(t_b)\big)/h$ and $\lambda = \ln\!\big(Q(t_a)/Q(t_b)\big)/h$.
+
+### A.3 Protection leg on one piece
+
+The protection leg pays $(1-R)$ at default, and the default density is $\lambda\,Q(t)$. On one piece:
+
+$$\int_{t_a}^{t_b} P(t)\,\lambda\,Q(t)\,dt
+\;=\; \lambda\,P(t_a)\,Q(t_a) \int_0^h e^{-k u}\,du
+\;=\; \lambda\,P(t_a)\,Q(t_a) \left[-\frac{e^{-k u}}{k}\right]_0^h
+\;=\; \frac{\lambda}{k}\,P(t_a)\,Q(t_a)\left(1 - e^{-k h}\right).$$
+
+The factors have a natural reading:
+- $P(t_a)\,Q(t_a)$: discounted probability of reaching the start of the piece.
+- $1 - e^{-kh}$: how much of that "discounted survival" is used up during the piece.
+- $\lambda / (\lambda + f)$: the share of that decay due to default rather than discounting. Only the default part triggers a payment.
+
+The full protection leg is $(1-R)$ times the sum over all pieces.
+
+**Worked example (first piece of the §6 table).** On $[0, 0.5]$: $\lambda = 0.7476\%$, $f = 2.50\%$, so $k = 3.2476\%$ and $kh = 0.016238$. Then $\lambda/k = 0.230193$, $1 - e^{-0.016238} = 0.016107$, and the integral is $0.230193 \times 1 \times 1 \times 0.016107 = 0.003708$. Multiplying by $(1-R)N = 6\text{mm}$ gives 22,246.
+
+### A.4 The small-$k$ limit
+
+If $k = \lambda + f$ is tiny (very low rates and hazards), $\frac{1 - e^{-kh}}{k}$ is "0/0" numerically. Expanding $e^{-x} = 1 - x + \frac{x^2}{2} - \dots$ with $x = kh$:
+
+$$1 - e^{-kh} = kh - \frac{(kh)^2}{2} + O\big((kh)^3\big)
+\quad\Longrightarrow\quad
+\frac{1 - e^{-kh}}{k} = h\left(1 - \frac{kh}{2} + O\big((kh)^2\big)\right).$$
+
+As $k \to 0$ the piece contributes $\lambda\,P(t_a)\,Q(t_a)\,h$: default rate × time × discounted survival, as expected. The notebook computes $\lambda h \cdot P(t_a) Q(t_a) \cdot \frac{1 - e^{-kh}}{kh}$ and switches to $1 - \frac{kh}{2}$ when $|kh| < 10^{-10}$.
+
+### A.5 Accrued on default: setting up the integral
+
+Take a premium period from $s$ to $e$ with accrual fraction $\Delta_i$. If default happens at $u \in (s, e]$, the buyer owes the fraction of the coupon accrued so far:
+
+$$\text{accrued at } u = \Delta_i \cdot \frac{u - s}{e - s}.$$
+
+Weighting by the default density and discounting to the default time, the PV per unit spread is
+
+$$\text{AoD}_i = \frac{\Delta_i}{e - s} \int_s^e (u - s)\,P(u)\,\lambda(u)\,Q(u)\,du.$$
+
+The only new ingredient compared with the protection leg is the factor $(u - s)$, the time elapsed in the period. Split this integral at any curve knots inside $(s, e)$, as in A.1.
+
+### A.6 Accrued on default: one piece
+
+On a piece $[t_a, t_b] \subseteq [s, e]$, write the elapsed time as the time before the piece plus the time into it: $u - s = (t_a - s) + v$, with $v = u - t_a$. Using A.2:
+
+$$\int_{t_a}^{t_b} (u - s)\,P\,\lambda\,Q\,du
+= \lambda\,P(t_a)\,Q(t_a)\left[(t_a - s)\int_0^h e^{-kv}\,dv \;+\; \int_0^h v\,e^{-kv}\,dv\right].$$
+
+The first integral is the one from A.3, $(1 - e^{-kh})/k$. The second needs integration by parts, with $v$ differentiated and $e^{-kv}$ integrated:
+
+$$\int_0^h v\,e^{-kv}\,dv
+= \left[-\frac{v\,e^{-kv}}{k}\right]_0^h + \frac{1}{k}\int_0^h e^{-kv}\,dv
+= -\frac{h\,e^{-kh}}{k} + \frac{1 - e^{-kh}}{k^2}
+= \frac{1 - e^{-kh}(1 + kh)}{k^2}.$$
+
+Putting the two together:
+
+$$\int_{t_a}^{t_b} (u - s)\,P\,\lambda\,Q\,du
+= \lambda\,P(t_a)\,Q(t_a)\left[(t_a - s)\,\frac{1 - e^{-kh}}{k} + \frac{1 - e^{-kh}(1 + kh)}{k^2}\right].$$
+
+When the piece starts at the beginning of the period ($t_a = s$), only the second term remains.
+
+**Small-$k$ limit.** Expanding as in A.4, $1 - e^{-kh}(1 + kh) = \frac{(kh)^2}{2} - \frac{(kh)^3}{3} + \dots$, so the second term tends to $h^2/2$. That is the average elapsed time $h/2$ times the length $h$.
+
+### A.7 From the exact form to the half-period approximation
+
+Suppose a whole premium period is a single piece, so $t_a = s$, $h = e - s$, and $kh$ is small (about 0.008 for a quarter here). Then:
+- From A.6, the integral is approximately $\lambda\,P(s)\,Q(s)\,\frac{h^2}{2}$.
+- From A.4, the default probability in the period is $Q(s) - Q(e) \approx \lambda\,Q(s)\,h$.
+
+So the integral is approximately $\frac{h}{2}\,P(s)\,\big[Q(s) - Q(e)\big]$, and multiplying by $\Delta_i / h$:
+
+$$\text{AoD}_i \approx \frac{\Delta_i}{2}\,P\,\big[Q(t_{i-1}) - Q(t_i)\big].$$
+
+This is the half-period approximation used in §4 and in the notebook, discounted at the payment date $t_i$ rather than at $s$. It is accurate to first order in $kh$. The ISDA Standard Model uses the exact form from A.6 instead, which is one of the simplifications behind the ~0.2bp hazard differences against QuantLib in §8. Implementing the exact form is a natural extension of the notebook.
 
 ## Appendix B. Glossary
 
