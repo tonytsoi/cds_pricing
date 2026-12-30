@@ -12,14 +12,20 @@ Everything is built from scratch with NumPy/SciPy so each formula is visible. Qu
 |---|---|
 | [article/cds_pricing_article.md](article/cds_pricing_article.md) | The article |
 | [notebooks/cds_pricing_walkthrough.ipynb](notebooks/cds_pricing_walkthrough.ipynb) | Step-by-step worked example (executed, with outputs) |
+| [notebooks/cds_exercise_solutions.ipynb](notebooks/cds_exercise_solutions.ipynb) | Worked solutions to the walkthrough's five exercises (executed, with outputs) |
 
 Each notebook step names the article section it illustrates, and the notebook saves the article's figures to `article/figures/`.
+
+The solutions notebook loads the walkthrough's code up to its Exercises section, so the answers use the same functions and market data. Loading it this way doesn't save any figures.
 
 ## Running
 
 ```bash
 pip install -r requirements.txt
 jupyter notebook notebooks/cds_pricing_walkthrough.ipynb
+jupyter notebook notebooks/cds_exercise_solutions.ipynb   # optional: exercise answers
 ```
+
+The solutions notebook reads `cds_pricing_walkthrough.ipynb` by a relative path, so keep the two notebooks in the same folder.
 
 All market data is illustrative and synthetic.
